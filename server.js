@@ -213,6 +213,7 @@ wss.on('connection', (ws) => {
                         if (rooms[code].guest.readyState === WebSocket.OPEN) {
                             rooms[code].guest.send(JSON.stringify({
                                 type: 'HOST_WORLD_STATE',
+                                levelId: data.levelId || rooms[code].levelId || 1,
                                 currentWaveIndex: data.currentWaveIndex,
                                 enemies: data.enemies,
                                 bossHp: data.bossHp,
