@@ -224,7 +224,14 @@ wss.on('connection', (ws) => {
                                 relBossX: data.relBossX !== undefined ? data.relBossX : 0.5,
                                 relBossY: data.relBossY !== undefined ? data.relBossY : 0.2,
                                 bossIsExhausted: data.bossIsExhausted,
-                                bossWeakSpotLane: data.bossWeakSpotLane
+                                bossWeakSpotLane: data.bossWeakSpotLane,
+                                bLockingOn: data.bLockingOn || false,
+                                relLockX: data.relLockX !== undefined ? data.relLockX : 0.5,
+                                relLockY: data.relLockY !== undefined ? data.relLockY : 0.7,
+                                bChargingBeam: data.bChargingBeam || false,
+                                bFiringBeam: data.bFiringBeam || false,
+                                relLaserX1: data.relLaserX1 !== undefined ? data.relLaserX1 : 0.3,
+                                relLaserX2: data.relLaserX2 !== undefined ? data.relLaserX2 : 0.7
                             }));
                         }
                     }
