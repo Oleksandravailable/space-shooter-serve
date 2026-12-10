@@ -159,6 +159,8 @@ wss.on('connection', (ws) => {
                             recipient.send(JSON.stringify({
                                 type: 'PARTNER_STATE',
                                 lane: data.lane,
+                                relX: data.relX !== undefined ? data.relX : 0.5,
+                                relY: data.relY !== undefined ? data.relY : 0.72,
                                 hp: data.hp,
                                 isFiring: data.isFiring,
                                 bulletType: data.bulletType,
@@ -219,6 +221,8 @@ wss.on('connection', (ws) => {
                                 bossHp: data.bossHp,
                                 bossPhase: data.bossPhase,
                                 bossLane: data.bossLane,
+                                relBossX: data.relBossX !== undefined ? data.relBossX : 0.5,
+                                relBossY: data.relBossY !== undefined ? data.relBossY : 0.2,
                                 bossIsExhausted: data.bossIsExhausted,
                                 bossWeakSpotLane: data.bossWeakSpotLane
                             }));
