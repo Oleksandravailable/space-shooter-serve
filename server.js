@@ -1,4 +1,4 @@
-// Node.js WebSocket Relay Server with Shared Host-Authority World Sync
+// Node.js WebSocket Relay Server with Shared Host-Authority World Sync & Global Chat
 // Run locally: `node server.js` or on Render.com!
 
 const WebSocket = require('ws');
@@ -7,6 +7,8 @@ const PORT = process.env.PORT || 8080;
 const wss = new WebSocket.Server({ port: PORT });
 
 const rooms = {};
+const recentChatHistory = [];
+const MAX_CHAT_HISTORY = 50;
 
 function generateRoomCode() {
     return Math.floor(1000 + Math.random() * 9000).toString();
@@ -48,10 +50,32 @@ function sendLobbyUpdate(code) {
     if (room.guest && room.guest.readyState === WebSocket.OPEN) room.guest.send(payload);
 }
 
+function broadcastGlobalChat(senderName, message) {
+    const chatItem = {
+        type: 'GLOBAL_CHAT_MESSAGE',
+        senderName: senderName || 'Pilot',
+        message: message || '',
+        timestamp: Date.now()
+    };
+
+    recentChatHistory.push(chatItem);
+    if (recentChatHistory.length > MAX_CHAT_HISTORY) {
+        recentChatHistory.shift();
+    }
+
+    const payload = JSON.stringify(chatItem);
+    wss.clients.forEach(client => {
+        if (client.readyState === WebSocket.OPEN) {
+            client.send(payload);
+        }
+    });
+}
+
 wss.on('connection', (ws) => {
     let assignedRoom = null;
 
     broadcastRoomList();
+    ws.send(JSON.stringify({ type: 'CHAT_HISTORY', messages: recentChatHistory }));
 
     ws.on('message', (message) => {
         try {
@@ -60,6 +84,18 @@ wss.on('connection', (ws) => {
             switch (data.action) {
                 case 'GET_ROOMS_LIST': {
                     broadcastRoomList();
+                    break;
+                }
+
+                case 'SEND_GLOBAL_CHAT': {
+                    if (data.message && data.message.trim().length > 0) {
+                        broadcastGlobalChat(data.senderName || "Pilot", data.message.trim());
+                    }
+                    break;
+                }
+
+                case 'GET_CHAT_HISTORY': {
+                    ws.send(JSON.stringify({ type: 'CHAT_HISTORY', messages: recentChatHistory }));
                     break;
                 }
 
