@@ -79,8 +79,53 @@ function broadcastGlobalChat(senderName, message) {
     });
 }
 
+function removeClientFromCurrentRooms(ws) {
+    let changed = false;
+    Object.keys(rooms).forEach(code => {
+        const room = rooms[code];
+        if (room.host === ws) {
+            if (room.guest && room.guest.readyState === WebSocket.OPEN) {
+                room.guest.send(JSON.stringify({ type: 'ROOM_DISBANDED', message: 'Host left the room.' }));
+            }
+            delete rooms[code];
+            console.log(`Room ${code} disbanded by host disconnection/cleanup.`);
+            changed = true;
+        } else if (room.guest === ws) {
+            room.guest = null;
+            room.guestReady = false;
+            if (room.host && room.host.readyState === WebSocket.OPEN) {
+                room.host.send(JSON.stringify({ type: 'PARTNER_DISCONNECTED' }));
+                sendLobbyUpdate(code);
+            }
+            changed = true;
+        }
+    });
+    if (changed) {
+        broadcastRoomList();
+    }
+}
+
+// Socket Heartbeat Ping/Pong Interval
+function noop() {}
+function heartbeat() {
+    this.isAlive = true;
+}
+
+const pingInterval = setInterval(() => {
+    wss.clients.forEach((ws) => {
+        if (ws.isAlive === false) return ws.terminate();
+        ws.isAlive = false;
+        ws.ping(noop);
+    });
+}, 30000);
+
+wss.on('close', () => {
+    clearInterval(pingInterval);
+});
+
 wss.on('connection', (ws) => {
-    let assignedRoom = null;
+    ws.isAlive = true;
+    ws.on('pong', heartbeat);
 
     broadcastRoomList();
     ws.send(JSON.stringify({ type: 'CHAT_HISTORY', messages: recentChatHistory }));
@@ -96,8 +141,10 @@ wss.on('connection', (ws) => {
                 }
 
                 case 'SEND_GLOBAL_CHAT': {
-                    if (data.message && data.message.trim().length > 0) {
-                        broadcastGlobalChat(data.senderName || "Pilot", data.message.trim());
+                    if (data.message && typeof data.message === 'string' && data.message.trim().length > 0) {
+                        const trimmedMsg = data.message.trim().substring(0, 300);
+                        const trimmedSender = (data.senderName || "Pilot").trim().substring(0, 30);
+                        broadcastGlobalChat(trimmedSender, trimmedMsg);
                     }
                     break;
                 }
@@ -108,8 +155,9 @@ wss.on('connection', (ws) => {
                 }
 
                 case 'CREATE_ROOM': {
+                    removeClientFromCurrentRooms(ws);
                     const code = generateRoomCode();
-                    const hostName = data.playerName || "Host";
+                    const hostName = (data.playerName || "Host").trim().substring(0, 30);
                     rooms[code] = {
                         host: ws,
                         guest: null,
@@ -119,7 +167,6 @@ wss.on('connection', (ws) => {
                         guestReady: false,
                         levelId: 1
                     };
-                    assignedRoom = code;
 
                     ws.send(JSON.stringify({ type: 'ROOM_CREATED', roomCode: code, roomName: hostName }));
                     console.log(`Room ${code} (${hostName}) created.`);
@@ -130,12 +177,16 @@ wss.on('connection', (ws) => {
 
                 case 'JOIN_ROOM': {
                     const code = data.roomCode;
-                    const guestName = data.playerName || "Guest";
+                    const guestName = (data.playerName || "Guest").trim().substring(0, 30);
+                    if (rooms[code] && rooms[code].host === ws) {
+                        ws.send(JSON.stringify({ type: 'ERROR', message: 'You are the host of this room.' }));
+                        break;
+                    }
+                    removeClientFromCurrentRooms(ws);
                     if (rooms[code] && !rooms[code].guest) {
                         rooms[code].guest = ws;
                         rooms[code].guestName = guestName;
                         rooms[code].guestReady = false;
-                        assignedRoom = code;
 
                         ws.send(JSON.stringify({ type: 'PARTNER_JOINED', roomCode: code }));
                         if (rooms[code].host) {
@@ -154,9 +205,9 @@ wss.on('connection', (ws) => {
                     const code = data.roomCode;
                     if (rooms[code]) {
                         if (ws === rooms[code].guest) {
-                            rooms[code].guestReady = data.isReady;
+                            rooms[code].guestReady = !!data.isReady;
                         } else if (ws === rooms[code].host) {
-                            rooms[code].hostReady = data.isReady;
+                            rooms[code].hostReady = !!data.isReady;
                         }
 
                         if (data.levelId) {
@@ -170,7 +221,6 @@ wss.on('connection', (ws) => {
                             if (rooms[code].host) rooms[code].host.send(countdownPayload);
                             if (rooms[code].guest) rooms[code].guest.send(countdownPayload);
                         } else {
-                            // CANCEL COUNTDOWN IF EITHER PLAYER UNREADIES!
                             const cancelPayload = JSON.stringify({ type: 'CANCEL_COUNTDOWN' });
                             if (rooms[code].host) rooms[code].host.send(cancelPayload);
                             if (rooms[code].guest) rooms[code].guest.send(cancelPayload);
@@ -182,7 +232,7 @@ wss.on('connection', (ws) => {
                 case 'START_GAME': {
                     const code = data.roomCode;
                     const levelId = data.levelId || 1;
-                    if (rooms[code]) {
+                    if (rooms[code] && ws === rooms[code].host) {
                         rooms[code].levelId = levelId;
                         const payload = JSON.stringify({ type: 'GAME_STARTED', levelId: levelId });
                         if (rooms[code].host) rooms[code].host.send(payload);
@@ -328,25 +378,7 @@ wss.on('connection', (ws) => {
     });
 
     ws.on('close', () => {
-        if (assignedRoom && rooms[assignedRoom]) {
-            const host = rooms[assignedRoom].host;
-            const guest = rooms[assignedRoom].guest;
-
-            if (ws === host && guest && guest.readyState === WebSocket.OPEN) {
-                guest.send(JSON.stringify({ type: 'ROOM_DISBANDED', message: 'Host left the room.' }));
-            } else if (ws === guest && host && host.readyState === WebSocket.OPEN) {
-                rooms[assignedRoom].guest = null;
-                rooms[assignedRoom].guestReady = false;
-                host.send(JSON.stringify({ type: 'PARTNER_DISCONNECTED' }));
-                sendLobbyUpdate(assignedRoom);
-            }
-
-            if (ws === host) {
-                delete rooms[assignedRoom];
-                console.log(`Room ${assignedRoom} disbanded by host.`);
-            }
-            broadcastRoomList();
-        }
+        removeClientFromCurrentRooms(ws);
     });
 });
 
