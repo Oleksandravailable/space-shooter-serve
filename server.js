@@ -1,10 +1,18 @@
-// Node.js WebSocket Relay Server with Shared Host-Authority World Sync & Global Chat
-// Run locally: `node server.js` or on Render.com!
-
+const http = require('http');
 const WebSocket = require('ws');
 
 const PORT = process.env.PORT || 8080;
-const wss = new WebSocket.Server({ port: PORT });
+
+// Create HTTP server to satisfy Render.com health checks & WSS upgrade handshakes
+const server = http.createServer((req, res) => {
+    res.writeHead(200, {
+        'Content-Type': 'text/plain',
+        'Access-Control-Allow-Origin': '*'
+    });
+    res.end('🚀 Space Shooter WebSocket Relay Server is Running!\n');
+});
+
+const wss = new WebSocket.Server({ server });
 
 const rooms = {};
 const recentChatHistory = [];
@@ -342,4 +350,6 @@ wss.on('connection', (ws) => {
     });
 });
 
-console.log(`🚀 Space Shooter Relay Server running on port ${PORT}`);
+server.listen(PORT, () => {
+    console.log(`🚀 Space Shooter Relay Server running on port ${PORT}`);
+});
