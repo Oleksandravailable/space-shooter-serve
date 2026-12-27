@@ -27,7 +27,7 @@ function broadcastRoomList() {
         .filter(code => rooms[code].host && !rooms[code].guest)
         .map(code => ({
             roomCode: code,
-            name: rooms[code].hostName || `Room ${code}`
+            name: rooms[code].roomName || rooms[code].hostName || `Room ${code}`
         }));
 
     const payload = JSON.stringify({ type: 'ROOM_LIST', rooms: list });
@@ -156,20 +156,25 @@ wss.on('connection', (ws) => {
 
                 case 'CREATE_ROOM': {
                     removeClientFromCurrentRooms(ws);
-                    const code = generateRoomCode();
+                    let code = generateRoomCode();
+                    while (rooms[code]) {
+                        code = generateRoomCode();
+                    }
                     const hostName = (data.playerName || "Host").trim().substring(0, 30);
+                    const roomName = (data.hostName || `${hostName}'s Room`).trim().substring(0, 40);
                     rooms[code] = {
                         host: ws,
                         guest: null,
                         hostName: hostName,
+                        roomName: roomName,
                         guestName: "",
                         hostReady: false,
                         guestReady: false,
                         levelId: 1
                     };
 
-                    ws.send(JSON.stringify({ type: 'ROOM_CREATED', roomCode: code, roomName: hostName }));
-                    console.log(`Room ${code} (${hostName}) created.`);
+                    ws.send(JSON.stringify({ type: 'ROOM_CREATED', roomCode: code, roomName: roomName }));
+                    console.log(`Room ${code} (${roomName} by ${hostName}) created.`);
                     broadcastRoomList();
                     sendLobbyUpdate(code);
                     break;
@@ -208,15 +213,14 @@ wss.on('connection', (ws) => {
                             rooms[code].guestReady = !!data.isReady;
                         } else if (ws === rooms[code].host) {
                             rooms[code].hostReady = !!data.isReady;
-                        }
-
-                        if (data.levelId) {
-                            rooms[code].levelId = data.levelId;
+                            if (data.levelId) {
+                                rooms[code].levelId = data.levelId;
+                            }
                         }
 
                         sendLobbyUpdate(code);
 
-                        if (rooms[code].hostReady && rooms[code].guestReady) {
+                        if (rooms[code].host && rooms[code].guest && rooms[code].hostReady && rooms[code].guestReady) {
                             const countdownPayload = JSON.stringify({ type: 'START_COUNTDOWN', levelId: rooms[code].levelId });
                             if (rooms[code].host) rooms[code].host.send(countdownPayload);
                             if (rooms[code].guest) rooms[code].guest.send(countdownPayload);
@@ -234,6 +238,8 @@ wss.on('connection', (ws) => {
                     const levelId = data.levelId || 1;
                     if (rooms[code] && ws === rooms[code].host) {
                         rooms[code].levelId = levelId;
+                        rooms[code].hostReady = false;
+                        rooms[code].guestReady = false;
                         const payload = JSON.stringify({ type: 'GAME_STARTED', levelId: levelId });
                         if (rooms[code].host) rooms[code].host.send(payload);
                         if (rooms[code].guest) rooms[code].guest.send(payload);
@@ -259,7 +265,7 @@ wss.on('connection', (ws) => {
                                 isFiring: data.isFiring,
                                 bulletType: data.bulletType,
                                 body: data.body || "BASIC",
-                                turret: data.turret || "HEALING",
+                                turret: data.turret || "NONE",
                                 isSpectating: data.isSpectating || false
                             }));
                         }
@@ -313,11 +319,14 @@ wss.on('connection', (ws) => {
                                 currentWaveIndex: data.currentWaveIndex,
                                 enemies: data.enemies,
                                 bossHp: data.bossHp,
+                                bossMaxHp: data.bossMaxHp,
                                 bossPhase: data.bossPhase,
                                 bossLane: data.bossLane,
                                 relBossX: data.relBossX !== undefined ? data.relBossX : 0.5,
                                 relBossY: data.relBossY !== undefined ? data.relBossY : 0.2,
                                 bossIsExhausted: data.bossIsExhausted,
+                                bossExhaustTimer: data.bossExhaustTimer || 0,
+                                bossExhaustMax: data.bossExhaustMax || 4200,
                                 bossWeakSpotLane: data.bossWeakSpotLane,
                                 bBattleStarted: data.bBattleStarted || false,
                                 bFlyingAway: data.bFlyingAway || false,
@@ -328,7 +337,10 @@ wss.on('connection', (ws) => {
                                 bChargingBeam: data.bChargingBeam || false,
                                 bFiringBeam: data.bFiringBeam || false,
                                 relLaserX1: data.relLaserX1 !== undefined ? data.relLaserX1 : 0.3,
-                                relLaserX2: data.relLaserX2 !== undefined ? data.relLaserX2 : 0.7
+                                relLaserX2: data.relLaserX2 !== undefined ? data.relLaserX2 : 0.7,
+                                bossBeams: data.bossBeams || [],
+                                mortarStrikes: data.mortarStrikes || [],
+                                gameWon: !!data.gameWon
                             }));
                         }
                     }
