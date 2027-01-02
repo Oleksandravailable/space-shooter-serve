@@ -29,7 +29,8 @@ function buildCommanderRoomList() {
         .map(code => ({
             roomCode: code,
             hostName: commanderRooms[code].hostName || 'Commander',
-            terrain: commanderRooms[code].terrain || 'PLAINS'
+            terrain: commanderRooms[code].terrain || 'PLAINS',
+            mode: commanderRooms[code].mode || 'BATTLE'
         }));
 }
 
@@ -57,6 +58,7 @@ function sendCommanderLobbyState(code) {
         hostFaction: room.hostFaction || 'VALORIA',
         guestFaction: room.guestFaction || 'IRONMARK',
         terrain: room.terrain || 'PLAINS',
+        mode: room.mode || 'BATTLE',
         hostReady: !!room.hostReady,
         guestReady: !!room.guestReady
     });
@@ -489,6 +491,7 @@ wss.on('connection', (ws) => {
                         hostArmy: Array.isArray(data.army) ? data.army : [],
                         hostReady: false,
                         terrain: data.terrain || 'PLAINS',
+                        mode: data.mode === 'CAMPAIGN' ? 'CAMPAIGN' : 'BATTLE',
                         guest: null,
                         guestName: '',
                         guestFaction: 'IRONMARK',
@@ -537,6 +540,7 @@ wss.on('connection', (ws) => {
                     if (ws === room.host) {
                         if (data.faction) room.hostFaction = data.faction;
                         if (data.terrain) room.terrain = data.terrain;
+                        if (data.mode) room.mode = data.mode === 'CAMPAIGN' ? 'CAMPAIGN' : 'BATTLE';
                         if (Array.isArray(data.army)) room.hostArmy = data.army;
                         room.hostReady = !!data.isReady;
                     } else if (ws === room.guest) {
@@ -550,19 +554,38 @@ wss.on('connection', (ws) => {
                         room.hostReady = false;
                         room.guestReady = false;
 
-                        const launchPayload = JSON.stringify({
-                            type: 'CMD_ENTER_BATTLE',
-                            roomCode: code,
-                            hostName: room.hostName || 'Host',
-                            guestName: room.guestName || 'Challenger',
-                            terrain: room.terrain || 'PLAINS',
-                            hostFaction: room.hostFaction || 'VALORIA',
-                            guestFaction: room.guestFaction || 'IRONMARK',
-                            hostArmy: room.hostArmy || [],
-                            guestArmy: room.guestArmy || []
-                        });
-                        if (room.host.readyState === WebSocket.OPEN) room.host.send(launchPayload);
-                        if (room.guest.readyState === WebSocket.OPEN) room.guest.send(launchPayload);
+                        if (room.mode === 'CAMPAIGN') {
+                            // Ensure distinct rival factions on the shared continent!
+                            let gFac = room.guestFaction || 'IRONMARK';
+                            if (gFac === room.hostFaction) {
+                                gFac = (room.hostFaction === 'IRONMARK') ? 'VALORIA' : 'IRONMARK';
+                                room.guestFaction = gFac;
+                            }
+                            const campPayload = JSON.stringify({
+                                type: 'CMD_ENTER_CAMPAIGN',
+                                roomCode: code,
+                                hostName: room.hostName || 'Host',
+                                guestName: room.guestName || 'Challenger',
+                                hostFaction: room.hostFaction || 'VALORIA',
+                                guestFaction: gFac
+                            });
+                            if (room.host.readyState === WebSocket.OPEN) room.host.send(campPayload);
+                            if (room.guest.readyState === WebSocket.OPEN) room.guest.send(campPayload);
+                        } else {
+                            const launchPayload = JSON.stringify({
+                                type: 'CMD_ENTER_BATTLE',
+                                roomCode: code,
+                                hostName: room.hostName || 'Host',
+                                guestName: room.guestName || 'Challenger',
+                                terrain: room.terrain || 'PLAINS',
+                                hostFaction: room.hostFaction || 'VALORIA',
+                                guestFaction: room.guestFaction || 'IRONMARK',
+                                hostArmy: room.hostArmy || [],
+                                guestArmy: room.guestArmy || []
+                            });
+                            if (room.host.readyState === WebSocket.OPEN) room.host.send(launchPayload);
+                            if (room.guest.readyState === WebSocket.OPEN) room.guest.send(launchPayload);
+                        }
                         sendCommanderLobbyState(code);
                         broadcastCommanderRoomList();
                     } else {
