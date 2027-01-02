@@ -15,11 +15,91 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocket.Server({ server });
 
 const rooms = {};
+const commanderRooms = {};
 const recentChatHistory = [];
 const MAX_CHAT_HISTORY = 50;
 
 function generateRoomCode() {
     return Math.floor(1000 + Math.random() * 9000).toString();
+}
+
+function buildCommanderRoomList() {
+    return Object.keys(commanderRooms)
+        .filter(code => commanderRooms[code].host && !commanderRooms[code].guest && !commanderRooms[code].inBattle)
+        .map(code => ({
+            roomCode: code,
+            hostName: commanderRooms[code].hostName || 'Commander',
+            terrain: commanderRooms[code].terrain || 'PLAINS'
+        }));
+}
+
+function broadcastCommanderRoomList() {
+    const payload = JSON.stringify({
+        type: 'CMD_ROOM_LIST',
+        rooms: buildCommanderRoomList()
+    });
+    wss.clients.forEach(client => {
+        if (client.readyState === WebSocket.OPEN) {
+            client.send(payload);
+        }
+    });
+}
+
+function sendCommanderLobbyState(code) {
+    const room = commanderRooms[code];
+    if (!room) return;
+    const payload = JSON.stringify({
+        type: 'CMD_LOBBY_STATE',
+        roomCode: code,
+        hostName: room.hostName || 'Host',
+        guestName: room.guestName || '',
+        hasGuest: !!room.guest,
+        hostFaction: room.hostFaction || 'VALORIA',
+        guestFaction: room.guestFaction || 'IRONMARK',
+        terrain: room.terrain || 'PLAINS',
+        hostReady: !!room.hostReady,
+        guestReady: !!room.guestReady
+    });
+    if (room.host && room.host.readyState === WebSocket.OPEN) room.host.send(payload);
+    if (room.guest && room.guest.readyState === WebSocket.OPEN) room.guest.send(payload);
+}
+
+function removeClientFromCommanderRooms(ws) {
+    let changed = false;
+    Object.keys(commanderRooms).forEach(code => {
+        const room = commanderRooms[code];
+        if (!room) return;
+        if (room.host === ws) {
+            if (room.guest && room.guest.readyState === WebSocket.OPEN) {
+                room.guest.send(JSON.stringify({
+                    type: 'CMD_ROOM_CLOSED',
+                    message: 'Host left the battle room.'
+                }));
+            }
+            delete commanderRooms[code];
+            changed = true;
+        } else if (room.guest === ws) {
+            if (room.inBattle) {
+                if (room.host && room.host.readyState === WebSocket.OPEN) {
+                    room.host.send(JSON.stringify({
+                        type: 'CMD_ROOM_CLOSED',
+                        message: 'Opponent disconnected from battle.'
+                    }));
+                }
+                delete commanderRooms[code];
+            } else {
+                room.guest = null;
+                room.guestName = '';
+                room.guestReady = false;
+                room.hostReady = false;
+                sendCommanderLobbyState(code);
+            }
+            changed = true;
+        }
+    });
+    if (changed) {
+        broadcastCommanderRoomList();
+    }
 }
 
 function broadcastRoomList() {
@@ -128,6 +208,7 @@ wss.on('connection', (ws) => {
     ws.on('pong', heartbeat);
 
     broadcastRoomList();
+    ws.send(JSON.stringify({ type: 'CMD_ROOM_LIST', rooms: buildCommanderRoomList() }));
     ws.send(JSON.stringify({ type: 'CHAT_HISTORY', messages: recentChatHistory }));
 
     ws.on('message', (message) => {
@@ -383,6 +464,128 @@ wss.on('connection', (ws) => {
                     }
                     break;
                 }
+
+                // =========================================================
+                // Arrow Commander Head-to-Head PvP Protocol (CMD_*)
+                // =========================================================
+                case 'CMD_GET_ROOMS': {
+                    ws.send(JSON.stringify({
+                        type: 'CMD_ROOM_LIST',
+                        rooms: buildCommanderRoomList()
+                    }));
+                    break;
+                }
+
+                case 'CMD_CREATE_ROOM': {
+                    removeClientFromCommanderRooms(ws);
+                    let code = generateRoomCode();
+                    while (rooms[code] || commanderRooms[code]) {
+                        code = generateRoomCode();
+                    }
+                    commanderRooms[code] = {
+                        host: ws,
+                        hostName: (data.playerName || 'Commander').toString().trim().substring(0, 30) || 'Commander',
+                        hostFaction: data.faction || 'VALORIA',
+                        hostArmy: Array.isArray(data.army) ? data.army : [],
+                        hostReady: false,
+                        terrain: data.terrain || 'PLAINS',
+                        guest: null,
+                        guestName: '',
+                        guestFaction: 'IRONMARK',
+                        guestArmy: [],
+                        guestReady: false,
+                        inBattle: false
+                    };
+                    sendCommanderLobbyState(code);
+                    broadcastCommanderRoomList();
+                    break;
+                }
+
+                case 'CMD_JOIN_ROOM': {
+                    removeClientFromCommanderRooms(ws);
+                    const code = (data.roomCode || '').toString().trim();
+                    const room = commanderRooms[code];
+                    if (!room || room.guest || room.host === ws || room.inBattle) {
+                        ws.send(JSON.stringify({
+                            type: 'CMD_ERROR',
+                            message: 'Room not found or already full.'
+                        }));
+                    } else {
+                        room.guest = ws;
+                        room.guestName = (data.playerName || 'Challenger').toString().trim().substring(0, 30) || 'Challenger';
+                        room.guestFaction = data.faction || 'IRONMARK';
+                        room.guestArmy = Array.isArray(data.army) ? data.army : [];
+                        room.hostReady = false;
+                        room.guestReady = false;
+                        room.inBattle = false;
+                        sendCommanderLobbyState(code);
+                        broadcastCommanderRoomList();
+                    }
+                    break;
+                }
+
+                case 'CMD_LEAVE_ROOM': {
+                    removeClientFromCommanderRooms(ws);
+                    break;
+                }
+
+                case 'CMD_UPDATE_LOBBY': {
+                    const code = (data.roomCode || '').toString().trim();
+                    const room = commanderRooms[code];
+                    if (!room) break;
+
+                    if (ws === room.host) {
+                        if (data.faction) room.hostFaction = data.faction;
+                        if (data.terrain) room.terrain = data.terrain;
+                        if (Array.isArray(data.army)) room.hostArmy = data.army;
+                        room.hostReady = !!data.isReady;
+                    } else if (ws === room.guest) {
+                        if (data.faction) room.guestFaction = data.faction;
+                        if (Array.isArray(data.army)) room.guestArmy = data.army;
+                        room.guestReady = !!data.isReady;
+                    }
+
+                    if (room.host && room.guest && room.hostReady && room.guestReady) {
+                        room.inBattle = true;
+                        room.hostReady = false;
+                        room.guestReady = false;
+
+                        const launchPayload = JSON.stringify({
+                            type: 'CMD_ENTER_BATTLE',
+                            roomCode: code,
+                            hostName: room.hostName || 'Host',
+                            guestName: room.guestName || 'Challenger',
+                            terrain: room.terrain || 'PLAINS',
+                            hostFaction: room.hostFaction || 'VALORIA',
+                            guestFaction: room.guestFaction || 'IRONMARK',
+                            hostArmy: room.hostArmy || [],
+                            guestArmy: room.guestArmy || []
+                        });
+                        if (room.host.readyState === WebSocket.OPEN) room.host.send(launchPayload);
+                        if (room.guest.readyState === WebSocket.OPEN) room.guest.send(launchPayload);
+                        sendCommanderLobbyState(code);
+                        broadcastCommanderRoomList();
+                    } else {
+                        room.inBattle = false;
+                        sendCommanderLobbyState(code);
+                    }
+                    break;
+                }
+
+                case 'CMD_RELAY': {
+                    const code = (data.roomCode || '').toString().trim();
+                    const room = commanderRooms[code];
+                    if (room && data.payload) {
+                        const recipient = (ws === room.host) ? room.guest : (ws === room.guest ? room.host : null);
+                        if (recipient && recipient.readyState === WebSocket.OPEN) {
+                            recipient.send(JSON.stringify({
+                                type: 'CMD_RELAY',
+                                payload: data.payload
+                            }));
+                        }
+                    }
+                    break;
+                }
             }
         } catch (e) {
             console.error('Error handling message:', e);
@@ -391,6 +594,7 @@ wss.on('connection', (ws) => {
 
     ws.on('close', () => {
         removeClientFromCurrentRooms(ws);
+        removeClientFromCommanderRooms(ws);
     });
 });
 
